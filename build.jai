@@ -16,14 +16,11 @@ build :: () {
     options.output_path = #filepath;
     set_build_options(options, w);
 
-    plugin := get_plugin();
-    plugin.workspace = w;
     disable_runtime_console(w);
     compiler_begin_intercept(w);
     add_build_file(tprint("%calculator.jai", #filepath), w);
     while true {
         message := compiler_wait_for_message();
-        plugin.message(plugin, message);
         if message.kind == .COMPLETE break;
     }
     compiler_end_intercept(w);

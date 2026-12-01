@@ -6,10 +6,31 @@ Calculator :: #import,file "./calculator.jai";
 
 BUILD_FLAGS :: "+forbear";
 
-test :: (name: string, body: Code) #expand {
-    print("TEST %\n", name);
+backend: Backend;
+window:  Window;
+forbear: Forbear;
+
+#add_context suite_depth: s64;
+describe :: (name: string, body: Code) #expand {
+    for 1..context.suite_depth  print("    ");
+    print("%:\n", name);
+    context.suite_depth += 1;
+    defer context.suite_depth -= 1;
+
     #insert body;
-    print("PASS\n");
+}
+test :: (name: string, body: Code) #expand {
+    for 1..context.suite_depth  print("    ");
+    print("% ", name);
+    for 1..max(3, 100 - 4 * context.suite_depth - name.count)  print(".");
+
+    push_frame_allocator();
+    #insert body;
+
+    prepare_for_next_frame();
+    // If the body of the test ran and got here, it means the asserts succeed.
+    // If it had failed, the program would've exited.
+    print(" \e[32mOK\e[0m\n");
 }
 
 assert_nodes :: (expected: []Calculator.Expression_Node, loc := #caller_location) #expand {
@@ -38,6 +59,28 @@ is_close :: (a: float64, b: float64) -> bool {
 }
 
 main :: () {
+    context.assertion_failed = (loc: Source_Code_Location, message: string) -> bool {
+        print(" \e[31mFAILED\e[0m\n");
+        for 0..context.suite_depth  print("    ");
+        print("%:%: %\n", loc.fully_pathed_filename, loc.line_number, message);
+        exit(1);
+        return true;
+    };
+
+    init_backend(*backend);
+    init_window(*backend, *window, Calculator.MIN_WIDTH, Calculator.MIN_HEIGHT, "calculator tests");
+
+    frame_arena: Frame_Arena;
+    context.inter = #run create_font(read_entire_file(tprint("%Inter.ttf", #filepath)));
+    init_forbear(*forbear, *frame_arena, *backend, *window, Base_Style.{
+        font           = *context.inter,
+        color          = hex("#ECECEC"),
+        font_size      = 16,
+        language       = .ENGLISH,
+        text_direction = .LEFT_TO_RIGHT,
+    });
+    init_font(*context.inter);
+
     test("parse_expression", #code {
         nodes: [..]Calculator.Expression_Node;
         result: Calculator.Parse_Result;
@@ -474,23 +517,6 @@ main :: () {
         }
     });
 
-    backend: Backend;
-    window:  Window;
-    forbear: Forbear;
-    init_backend(*backend);
-    init_window(*backend, *window, Calculator.MIN_WIDTH, Calculator.MIN_HEIGHT, "calculator tests", show_window = false);
-    context.inter = #run create_font(read_entire_file(tprint("%Inter.ttf", #filepath)));
-    init_forbear(*forbear, *window, *backend, Base_Style.{
-        font           = *context.inter,
-        color          = hex("#ECECEC"),
-        font_size      = 16,
-        language       = .ENGLISH,
-        text_direction = .LEFT_TO_RIGHT,
-    });
-    init_font(*context.inter);
-    window.keyboard_state.simulated = true;
-    window.mouse_state.inside       = true;
-
     test("reverse_number_sign", #code {
         Case :: struct { text: string; expected: string; }
         for Case.[
@@ -511,25 +537,20 @@ main :: () {
             .{"123 -", "123 -"},
             .{"12 +", "12 +"},
         ] {
-            input_state: Calculator.Input_State;
+            input_state: Input_State;
             array_add(*input_state.value, ..cast([]u8) it.text);
-            changed: bool;
-            element(Style.{}, #code { Calculator.Input(*input_state, #code { changed = Calculator.reverse_number_sign(); }); });
-            layout();
-            prepare_for_next_frame();
+            changed := Calculator.reverse_number_sign(*input_state);
             text := to_string(input_state.value.data, input_state.value.count);
             assert(text == it.expected, "reverse_number_sign(\"%\")=\"%\", expected \"%\"", it.text, text, it.expected);
             assert(changed == (it.text != it.expected), "reverse_number_sign(\"%\") changed=%", it.text, changed);
 
-            element(Style.{}, #code { Calculator.Input(*input_state, #code { Calculator.reverse_number_sign(); }); });
-            layout();
-            prepare_for_next_frame();
+            Calculator.reverse_number_sign(*input_state);
             text = to_string(input_state.value.data, input_state.value.count);
             assert(text == it.text, "reversing \"%\" twice gave \"%\"", it.text, text);
         }
     });
 
-    test("use_input", #code {
+    describe("Input with the calculator's character filter", #code {
         COMMAND :: #ifx OS == .MACOS then Key.SUPER_LEFT else Key.CONTROL_LEFT;
         WORD    :: #ifx OS == .MACOS then Key.ALT_LEFT   else Key.CONTROL_LEFT;
 
@@ -658,61 +679,57 @@ main :: () {
               steps = .[.{mouse = .PRESS, mouse_at_glyph = 4, held = .[.SHIFT_LEFT]}, .{mouse = .RELEASE, mouse_at_glyph = 4, held = .[.SHIFT_LEFT]}],
               expected = "12345", expected_cursor = 4, expected_anchor = 1},
         ] {
-            input_state: Calculator.Input_State;
-            array_add(*input_state.value, ..cast([]u8) it.contents);
-            input_state.cursor           = it.cursor;
-            input_state.selection_anchor = it.anchor;
+            test(it.name, #code {
+                window.mouse_state = .{ inside = true };
 
-            glyph_edges: [..]float;
-            mouse_y: float;
-            for step_index: -1..it.steps.count - 1 {
-                step := ifx step_index == -1 then Step.{} else it.steps[step_index];
+                input_state: *Input_State;
+                glyph_edges: [64]float;
+                mouse_y:     float;
+                for step_index: -1..it.steps.count - 1 {
+                    step := ifx step_index == -1 then Step.{} else it.steps[step_index];
 
-                window.text = step.text;
-                if step.key != 0 {
-                    window.keyboard_state.events.count = 1;
-                    window.keyboard_state.events[0]    = .{.PRESSED, step.key};
+                    prepare_for_next_frame();
+                    memset(window.keyboard_state.held.data, 0, size_of(type_of(window.keyboard_state.held)));
+                    window.text = step.text;
+                    if step.key != 0 {
+                        window.keyboard_state.events.count = 1;
+                        window.keyboard_state.events[0]    = .{ kind = .PRESSED, key = step.key };
+                    }
+                    for step.held window.keyboard_state.held[it_index] = it;
+                    backend.clipboard_text = step.paste;
+                    if step.mouse != .NONE {
+                        glyph := cast(s64) step.mouse_at_glyph;
+                        window.mouse_state.position = .{
+                            glyph_edges[glyph] + (step.mouse_at_glyph - glyph) * (glyph_edges[glyph + 1] - glyph_edges[glyph]),
+                            mouse_y,
+                        };
+                    }
+                    if step.mouse == .PRESS {
+                        mouse_press(*window.mouse_state, .LEFT, window.mouse_state.position);
+                    } else if step.mouse == .RELEASE {
+                        mouse_release(*window.mouse_state, .LEFT);
+                    }
+
+                    input_state = scope(use_input_state(it.contents, it.cursor, it.anchor));
+                    scope(Input(Style.{}, input_state, input_character_filter = Calculator.is_expression_character));
+                    layout();
+
+                    for node: context.forbear.node_trees[context.forbear.frame % 2] if node.shaping_run.glyphs.count > 0 {
+                        scale := get_font_units_to_pixel(node.style.font, node.style.font_size);
+                        for node.shaping_run.glyphs  glyph_edges[it_index] = node.position.x + node.glyph_positions[it_index].x * scale;
+                        last := node.shaping_run.glyphs.count - 1;
+                        glyph_edges[last + 1] = node.position.x + (node.glyph_positions[last].x + node.shaping_run.glyphs[last].advance.x) * scale;
+                        mouse_y = node.position.y + node.size.y / 2;
+                    }
                 }
-                for step.held window.keyboard_state.held[it_index] = it;
-                backend.clipboard_text = step.paste;
-                if step.mouse != .NONE {
-                    glyph := cast(s64) step.mouse_at_glyph;
-                    window.mouse_state.position = .{
-                        glyph_edges[glyph] + (step.mouse_at_glyph - glyph) * (glyph_edges[glyph + 1] - glyph_edges[glyph]),
-                        mouse_y,
-                    };
-                }
-                if step.mouse == .PRESS {
-                    window.mouse_state.press_position[Mouse_Button.LEFT] = window.mouse_state.position;
-                    window.mouse_state.pressed[Mouse_Button.LEFT]        = true;
-                    window.mouse_state.held[Mouse_Button.LEFT]           = true;
-                } else if step.mouse == .RELEASE {
-                    window.mouse_state.released[Mouse_Button.LEFT] = true;
-                    window.mouse_state.held[Mouse_Button.LEFT]     = false;
-                }
 
-                element(Style.{}, #code { Calculator.Input(*input_state, #code {}); });
-                layout();
-
-                array_reset_keeping_memory(*glyph_edges);
-                for node: context.forbear.node_tree if node.glyphs.array.count > 0 {
-                    font_units_to_pixel := get_font_units_to_pixel(node.style.font, node.style.font_size);
-                    for node.glyphs.array array_add(*glyph_edges, node.position.x + it.position.x * font_units_to_pixel);
-                    last := peek(node.glyphs.array);
-                    array_add(*glyph_edges, node.position.x + (last.position.x + last.advance.x) * font_units_to_pixel);
-                    mouse_y = node.position.y + node.size.y / 2;
-                }
-
-                prepare_for_next_frame();
-                memset(window.keyboard_state.held.data, 0, size_of(type_of(window.keyboard_state.held)));
-            }
-
-            contents := to_string(input_state.value.data, input_state.value.count);
-            assert(
-                contents == it.expected && input_state.cursor == it.expected_cursor && input_state.selection_anchor == it.expected_anchor,
-                "%: got \"%\" cursor=% anchor=%, expected \"%\" cursor=% anchor=%",
-                it.name, contents, input_state.cursor, input_state.selection_anchor, it.expected, it.expected_cursor, it.expected_anchor
-            );
+                contents := to_string(input_state.value.data, input_state.value.count);
+                assert(
+                    contents == it.expected && input_state.cursor == it.expected_cursor && input_state.selection_anchor == it.expected_anchor,
+                    "got \"%\" cursor=% anchor=%, expected \"%\" cursor=% anchor=%",
+                    contents, input_state.cursor, input_state.selection_anchor, it.expected, it.expected_cursor, it.expected_anchor
+                );
+            });
         }
     });
 }

@@ -2,7 +2,6 @@
 Math :: #import "Math";
 #import "File";
 #import "String";
-#import "Flat_Pool";
 #import "GL";
 #import "forbear";
 
@@ -323,7 +322,6 @@ MIN_WIDTH    :: 225;
 MIN_HEIGHT   :: 445;
 DIGITS_SIZE  :: 32;
 BUTTON_GAP   :: 8.0;
-TRANSPARENT  :: #run hex("#01010100");
 
 Palette :: struct {
     text:                 Vector4;
@@ -411,489 +409,15 @@ Button :: (style: Style, contents: string, is_pressed := false, kind := Button_K
         text(contents);
     });
     return clicked;
-} @component
-
-previous_word_boundary :: (glyphs: []Glyph, cursor: s64) -> s64 {
-    // TO-DO: this is assuming the glyphs map 1:1 to the bytes
-    c := cursor;
-    while c > 0 && is_space(glyphs[c - 1].utf8.Encoded[0]) { c -= 1; }
-    while c > 0 {
-        c -= 1;
-        if glyphs[c].starts_word break;
-    }
-    if c > 0 {
-        return glyphs[c].index_into_original_text;
-    } else {
-        return 0;
-    }
 }
-next_word_boundary :: (glyphs: []Glyph, cursor: s64) -> s64 {
-    // TO-DO: this is assuming the glyphs map 1:1 to the bytes
-    c := cursor;
-    while c < glyphs.count && is_space(glyphs[c].utf8.Encoded[0]) { c += 1; }
-    if c < glyphs.count c += 1;
-    while c < glyphs.count && !glyphs[c].starts_word { c += 1; }
-    if c < glyphs.count {
-        return glyphs[c].index_into_original_text;
-    } else if c > 0 {
-        return peek(glyphs).index_into_original_text + peek(glyphs).utf8.EncodedLength;
-    } else {
-        return 0;
-    }
+
+// Since we're not really using any complicated UTF8, but rather only ASCII input as there are only numbers
+// and operators, we can simply remove by index as all characters are only going to be one byte.
+is_expression_character :: (input: u8) -> bool {
+    return is_digit(input) || is_operator(input) || is_any(input, " .()");
 }
-use_glyph_closest_to :: (position: Vector2) -> s64 {
-    using context.input;
-    glyphs                    := get_node(text_node_index).glyphs;
-    text_measurement, defined := get_measurement(text_node_index);
-    cursor                    := -1;
-    if defined {
-        font_units_to_pixel := get_font_units_to_pixel(*context.inter, get_node(text_node_index).style.font_size);
-        line_height         := glyphs.line_height * font_units_to_pixel;
-        closest_distance    : float;
-        for glyphs.array {
-            left_edge := text_measurement.position.x + it.position.x * font_units_to_pixel;
-            // TO-DO: to make this work with multiple lines, we will need to have the glyphs already wrapped here,
-            // but then we will also need to find the closest line, to finally compare the x coordinates
-            distance := Math.abs(left_edge - position.x);
-            if it_index == 0 || distance < closest_distance {
-                closest_distance = distance;
-                cursor           = it.index_into_original_text;
-            }
-            if it_index == glyphs.array.count - 1 {
-                right_edge := left_edge + it.advance.x * font_units_to_pixel;
-                // TO-DO: to make this work with multiple lines, we will need to have the glyphs already wrapped here,
-                // but then we will also need to find the closest line, to finally compare the x coordinates
-                distance := Math.abs(right_edge - position.x);
-                if distance < closest_distance {
-                    closest_distance = distance;
-                    cursor           = it.index_into_original_text + it.utf8.EncodedLength;
-                }
-            }
-        }
-    }
-    return cursor;
-} @hook
-Selection :: (style: Style) {
-    using context.input;
-    using state;
-    input_measurement, defined := get_measurement();
-    if defined && selection_anchor != -1 {
-        start := min(selection_anchor, cursor);
-        end   := max(selection_anchor, cursor);
 
-        text_node           := get_node(text_node_index);
-        glyphs              := text_node.glyphs;
-        font_size           := text_node.style.font_size;
-        font_units_to_pixel := get_font_units_to_pixel(*context.inter, font_size);
-
-        // TO-DO: this is assuming the glyphs map 1:1 to the bytes
-        position: Vector2;
-        if glyphs.array.count > 0 {
-            if start == glyphs.array.count {
-                position = (peek(glyphs.array).position + peek(glyphs.array).advance) * font_units_to_pixel;
-            } else {
-                position = glyphs.array[start].position * font_units_to_pixel;
-            }
-        }
-        width: float;
-        if glyphs.array.count > 0 {
-            if end == glyphs.array.count then width = (peek(glyphs.array).position.x + peek(glyphs.array).advance.x) * font_units_to_pixel - position.x;
-            else                              width = glyphs.array[end].position.x * font_units_to_pixel - position.x;
-        }
-        // TO-DO: support multiline content, because we're currently only comparing against there being no wrapping
-        line_height      := glyphs.line_height * font_units_to_pixel;
-        input            := get_node();
-        inner_height     := input_measurement.size.y - input.style.padding.y.x - input.style.padding.y.y;
-        position -= scrolling_state.effective_offset;
-        position.x += input.style.padding.x.x;
-        position.y += input.style.padding.y.x + (inner_height - line_height) / 2;
-        element(overwrite(Style.{
-            // TO-DO: we should pick the default selection color per operating system.
-            // We can also query it by the operating system, which sounds like the ideal solution.
-            background = color(hex("#3399FF")),
-            // border_radius = 4.0,
-            placement = relative(position),
-            width = fixed(width),
-            height = fixed(line_height),
-        }, style));
-    }
-} @component
-Input_Edit :: struct {
-    // This is always the start of where the change is done
-    where:                   s64;
-    cursor_before:           s64;
-    // There's never a selection after an edit
-    selection_anchor_before: s64 = -1;
-    deleted_length:          s64;
-    inserted_length:         s64;
-    deleted_index:           s64 = -1;
-    inserted_index:          s64 = -1;
-}
-Input_State :: struct {
-    value:            [..]u8;
-    // Firstly used for deleted text, secondly for inserted text on the `undo_history`
-    history_storage:  [..]u8;
-    edit_history:     [..]Input_Edit;
-    undo_history:     [..]Input_Edit;
-    cursor:           s64;
-    selection_anchor: s64            = -1;
-}
-use_input_state :: (initial_value := "", initial_cursor := 0, initial_selection_anchor := -1) -> *Input_State {
-    input_state, first_frame := state(Input_State.{
-        cursor           = initial_cursor,
-        selection_anchor = initial_selection_anchor,
-    });
-    allocator := node_pool();
-
-    using input_state;
-    value.allocator = allocator;
-    if first_frame && initial_value.count > 0 {
-        initial_bytes: []u8 = ---;
-        initial_bytes.data  = initial_value.data;
-        initial_bytes.count = initial_value.count;
-        array_add(*value, ..initial_bytes);
-    }
-    history_storage.allocator = allocator;
-    edit_history.allocator   = allocator;
-    undo_history.allocator   = allocator;
-    return input_state;
-}
-array_insert_at :: (array: *[..]$T, insertion_index: s64, to_insert: []T) {
-    assert(insertion_index >= 0);
-    assert(insertion_index <= array.count);
-
-    new_count := array.count + to_insert.count;
-    if new_count > array.allocated {
-        reserve := max(8, 2 * new_count);
-        array_reserve(cast(*Resizable_Array) array, reserve, size_of(T));
-    }
-    array.count = new_count;
-
-    i := array.count - 1;
-    while i >= insertion_index + to_insert.count {
-        (array.data + i).* = (array.data + i - to_insert.count).*;
-        i -= 1;
-    }
-
-    for to_insert {
-        (array.data + insertion_index + it_index).* = it;
-    }
-}
-array_ordered_remove_interval :: (array: *[]$T, start: s64, count: s64) {
-    assert(count > 0);
-    assert(count <= array.count);
-    assert(start < array.count);
-
-    for i: start..array.count - count - 1 {
-        array.*[i] = array.*[i + count];
-    }
-    array.count -= count;
-}
-Input_Context :: struct {
-    state:            *Input_State;
-    scrolling_state:        *Scrolling_State;
-    text_node_index:        s64;
-    input_character_filter: #type (input: u8) -> bool = null;
-};
-#add_context input: Input_Context;
-delete :: (a: s64, b: s64) {
-    using context.input;
-    using state;
-    start := min(a, b);
-    end   := max(a, b);
-    if end > start {
-        array_add(*edit_history, .{
-            where                   = start,
-            cursor_before           = cursor,
-            selection_anchor_before = selection_anchor,
-            deleted_length          = end - start,
-            deleted_index           = history_storage.count,
-        });
-        array_add(*history_storage, ..array_view(value, start, end - start));
-        array_ordered_remove_interval(*value, start, end - start);
-        array_reset_keeping_memory(*undo_history);
-        cursor = start;
-        scroll_to_cursor(context.input);
-    }
-    selection_anchor = -1;
-}
-append :: (a: s64, b: s64, input: string) {
-    using context.input;
-    using state;
-    start := min(a, b);
-    end   := max(a, b);
-    edit := Input_Edit.{
-        where                   = start,
-        cursor_before           = cursor,
-        selection_anchor_before = selection_anchor,
-        deleted_length          = end - start,
-    };
-    for input {
-        if input_character_filter == null || input_character_filter(it) {
-            // This makes sure that we only remove the selection if there's at least one character to insert
-            if edit.inserted_length == 0 && edit.deleted_length > 0 {
-                edit.deleted_index = history_storage.count;
-                array_add(*history_storage, ..array_view(value, start, edit.deleted_length));
-                array_ordered_remove_interval(*value, start, edit.deleted_length);
-            }
-            array_insert_at(*value, it, start + edit.inserted_length);
-            edit.inserted_length += 1;
-        }
-    }
-    if edit.inserted_length > 0 {
-        // TO-DO: this should try to concatenate the changes to the previous Input_Edit, instead of adding a new one.
-        array_add(*edit_history, edit);
-        array_reset_keeping_memory(*undo_history);
-        cursor           = start + edit.inserted_length;
-        scroll_to_cursor(context.input);
-        selection_anchor = -1;
-    }
-}
-scroll_to_cursor :: (input_context: Input_Context, animate := false) {
-    using input_context;
-    using state;
-    text_node := get_node(text_node_index);
-    // TO-DO: how can we have this handling multiline text? This problem of multiline text just becomes dramatically simple in the case
-    // where the width of the text node is well-known, such as when it's fixed.
-    glyphs              := shape_text(text_node.style, to_string(value.data));
-    if glyphs.array.count > 0 {
-        font_units_to_pixel := get_font_units_to_pixel(text_node.style.font, text_node.style.font_size);
-        // TO-DO: this is assuming the glyphs map 1:1 to the bytes
-
-        cursor_x: float;
-        if cursor == glyphs.array.count {
-            cursor_x = (peek(glyphs.array).position.x + peek(glyphs.array).advance.x) * font_units_to_pixel;
-        } else {
-            cursor_x = glyphs.array[cursor].position.x * font_units_to_pixel;
-        }
-        schedule_scroll(scrolling_state, Vector2.{ cursor_x, 0 }, animate);
-    }
-}
-// To make this hook thing generic for it to be builtin into forbear we need to:
-// - handle multiline text
-// - we should be moving the cursor by graphemes, not by glyphs
-use_input :: () {
-    using context.input.state;
-    shift   := is_key_held(.SHIFT_LEFT)   || is_key_held(.SHIFT_RIGHT);
-    ctrl    := is_key_held(.CONTROL_LEFT) || is_key_held(.CONTROL_RIGHT);
-    alt     := is_key_held(.ALT_LEFT)     || is_key_held(.ALT_RIGHT);
-    super   := is_key_held(.SUPER_LEFT)   || is_key_held(.SUPER_RIGHT);
-    command := #ifx OS == .MACOS then super else ctrl;
-    by_word := #ifx OS == .MACOS then alt   else ctrl;
-    by_line := (#ifx OS == .MACOS then super else false) || on_key_down(.HOME) || on_key_down(.END);
-
-    glyphs := get_node(context.input.text_node_index).glyphs;
-
-    append(cursor, ifx selection_anchor == -1 then cursor else selection_anchor, get_text_input());
-
-    {
-        //
-        // === keyboard deletion and cursor movement handling ===
-        //
-        left  := on_key_down(.ARROW_LEFT, true)  || on_key_down(.HOME);
-        right := on_key_down(.ARROW_RIGHT, true) || on_key_down(.END);
-
-        if (left || right) && !shift && selection_anchor != -1 {
-            cursor = ifx left then min(cursor, selection_anchor) else max(cursor, selection_anchor);
-        }
-
-        previous := max(cursor - 1, 0);
-        next     := min(cursor + 1, value.count);
-        if by_word {
-            previous = previous_word_boundary(glyphs.array, cursor);
-            next     = next_word_boundary(glyphs.array, cursor);
-        }
-        if by_line {
-            // TO-DO: to support multiline text here, we need this to go to the start of the current line,
-            // not to the start of the entire piece of text.
-            previous = 0;
-            // TO-DO: to support multiline text here, we need this to go to the end of the current line,
-            // not to the start of the entire piece of text.
-            next = value.count;
-        }
-
-        if left || right {
-            if shift && selection_anchor == -1                       then selection_anchor = cursor;
-            if shift || by_word || by_line || selection_anchor == -1 then {
-                cursor = ifx left then previous else next;
-                scroll_to_cursor(context.input);
-            }
-            if !shift                                                then selection_anchor = -1;
-        }
-
-        if command && on_key_down(.A) {
-            selection_anchor = 0;
-            cursor           = value.count;
-            scroll_to_cursor(context.input);
-        }
-
-        backspace := on_key_down(.BACKSPACE, on_repeat = true);
-        if backspace || on_key_down(.DELETE, on_repeat = true) {
-            if selection_anchor != -1 then delete(cursor, selection_anchor);
-            else if backspace         then delete(previous, cursor);
-            else                           delete(cursor, next);
-        }
-    }
-
-    if command && on_key_down(.V, on_repeat = true) {
-        append(cursor, ifx selection_anchor == -1 then cursor else selection_anchor, get_clipboard_text());
-    }
-
-    if command && on_key_down(.C) && selection_anchor != -1 && value.count > 0 {
-        start := min(cursor, selection_anchor);
-        end   := max(cursor, selection_anchor);
-        copy_to_clipboard(to_string(value.data + start, end - start));
-    }
-
-    if command && on_key_down(.X) && selection_anchor != -1 && value.count > 0 {
-        start := min(cursor, selection_anchor);
-        end   := max(cursor, selection_anchor);
-        copy_to_clipboard(to_string(value.data + start, end - start));
-        delete(cursor, selection_anchor);
-        selection_anchor = -1;
-    }
-
-    if command && !shift && on_key_down(.Z, on_repeat = true) && edit_history.count > 0 {
-        edit := pop(*edit_history);
-        if edit.inserted_length > 0 {
-            if edit.inserted_index == -1 {
-                edit.inserted_index = history_storage.count;
-                array_add(*history_storage, ..array_view(value, edit.where, edit.inserted_length));
-            }
-            array_ordered_remove_interval(*value, edit.where, edit.inserted_length);
-        }
-        if edit.deleted_length > 0 {
-            array_insert_at(*value, edit.where, array_view(history_storage, edit.deleted_index, edit.deleted_length));
-        }
-        cursor = edit.cursor_before;
-        scroll_to_cursor(context.input);
-        selection_anchor = edit.selection_anchor_before;
-        array_add(*undo_history, edit);
-    }
-    if command && shift && on_key_down(.Z, on_repeat = true) && undo_history.count > 0 {
-        edit := pop(*undo_history);
-        if edit.deleted_length > 0 {
-            array_ordered_remove_interval(*value, edit.where, edit.deleted_length);
-        }
-        if edit.inserted_length > 0 {
-            array_insert_at(*value, edit.where, array_view(history_storage, edit.inserted_index, edit.inserted_length));
-        }
-        cursor = edit.where + edit.inserted_length;
-        scroll_to_cursor(context.input);
-        selection_anchor = -1;
-        array_add(*edit_history, edit);
-    }
-
-    dragging            := is_dragging(.LEFT);
-    dragging_last_frame := state(false);
-    if dragging {
-        if !dragging_last_frame.* then selection_anchor = use_glyph_closest_to(get_press_position());
-        mouse_glyph := use_glyph_closest_to(get_mouse_position());
-        if mouse_glyph != -1 {
-            cursor = mouse_glyph;
-            scroll_to_cursor(context.input, animate = true);
-        }
-    }
-    dragging_last_frame.* = dragging;
-    if on_click(movement_threshold = true) {
-        mouse_glyph := use_glyph_closest_to(get_mouse_position());
-        if !shift                          then selection_anchor = -1;
-        else if selection_anchor == -1     then selection_anchor = cursor;
-        if mouse_glyph != -1               {
-            cursor = mouse_glyph;
-            scroll_to_cursor(context.input, animate = true);
-        }
-    }
-    if cursor < 0 || cursor > value.count {
-        cursor = clamp(cursor, 0, value.count);
-        scroll_to_cursor(context.input);
-    }
-    if selection_anchor > value.count then selection_anchor = value.count;
-    if on_key_down(.ESCAPE) || (selection_anchor == cursor && !dragging) then selection_anchor = -1;
-} @hook
-Caret :: (style: Style) {
-    using context.input;
-    using state;
-    input_measurement, defined := get_measurement();
-    if defined {
-        text_node           := get_node(text_node_index);
-        glyphs              := text_node.glyphs;
-        font_size           := text_node.style.font_size;
-        font_units_to_pixel := get_font_units_to_pixel(*context.inter, font_size);
-
-        caret_position: Vector2;
-        if value.count > 0 && glyphs.array.count > 0 {
-            if cursor == value.count {
-                caret_position = (peek(glyphs.array).position + peek(glyphs.array).advance) * font_units_to_pixel;
-            } else {
-                // TO-DO: this is assuming the glyphs map 1:1 to the bytes
-                caret_position = glyphs.array[cursor].position * font_units_to_pixel;
-            }
-        }
-        // TO-DO: support multiline inputs, because we're currently only comparing against there being no wrapping in the input
-        line_height      := glyphs.line_height * font_units_to_pixel;
-        input            := get_node();
-        inner_height     := input_measurement.size.y - input.style.padding.y.x - input.style.padding.y.y;
-        caret_position.x -= scrolling_state.effective_offset.x;
-        caret_position.x += input.style.padding.x.x;
-        caret_position.y += input.style.padding.y.x + (inner_height - line_height) / 2;
-
-        // TO-DO: while typing, this blinking timer should reset
-        blinking := cast(s64)Math.floor(seconds_since_init() * 2) % 2 != 1;
-
-        element(overwrite(Style.{
-            placement  = relative(caret_position),
-            background = ifx blinking then
-                color(palette.text)
-            else
-                color(TRANSPARENT),
-            width  = fixed(scaled(1.0)),
-            height = fixed(line_height),
-        }, style));
-    }
-} @component
-Input :: (input_state: *Input_State, body: Code) -> Input_Context #expand {
-    viewport        := get_viewport_size();
-    scrolling_state := state(Scrolling_State);
-    context.input = Input_Context.{
-        state                  = input_state,
-        scrolling_state        = scrolling_state,
-        input_character_filter = (input: u8) -> bool {
-            // Since we're not really using any complicated UTF8, but rather only ASCII input as there are only numbers
-            // and operators, we can simply remove by index as all characters are only going to be one byte.
-            if is_digit(input) || is_operator(input) || is_any(input, " .()") {
-                return true;
-            } else {
-                log("ignoring input character %, since it's not in the ones we defined as supporting", input);
-                return false;
-            }
-        },
-    };
-    element(Style.{
-        background      = color(palette.background),
-        padding         = in_line(bottom(top(scaled(10)), scaled(30)), scaled(5)),
-        direction       = .VERTICAL,
-        text_wrapping   = .NONE,
-        y_justification = .CENTER,
-        font_size       = scaled(DIGITS_SIZE),
-        width           = fixed(viewport.x),
-        children_offset = -scrolling_state.effective_offset,
-    }, #code {
-        context.input.text_node_index = text(Style.{ z_index = 2, },
-                                             to_string(input_state.value.data, input_state.value.count));
-        Selection(Style.{});
-        Caret(Style.{});
-        use_scrolling(scrolling_state);
-        // TO-DO: as the user types, this should scroll following the cursor
-        use_input();
-
-        #insert body;
-    });
-    return context.input;
-} @component
-
-reverse_number_sign :: () -> changed: bool {
-    using context.input.state;
+reverse_number_sign :: (using input_state: *Input_State) -> changed: bool {
     start := value.count;
     while start > 0 && (is_digit(value[start - 1]) || value[start - 1] == #char ".") {
         start -= 1;
@@ -908,15 +432,14 @@ reverse_number_sign :: () -> changed: bool {
                start > 0
             && value[start - 1] == #char "-"
             && (before_minus < 0 || !(is_digit(value[before_minus]) || is_any(value[before_minus], ".)")));
-        if is_sign then delete(start - 1, start);
-        else            append(start, start, "-");
+        if is_sign then delete_from_input(input_state, start - 1, start);
+        else            insert_into_input(input_state, "-", start, start);
     }
     return changed;
 }
 // Removes what was last added by one of the buttons. The operator buttons surround the operator with spaces, so
 // those go away together with the operator.
-remove_last :: () {
-    using context.input.state;
+remove_last :: (using input_state: *Input_State) {
     start := value.count;
     while start > 0 && value[start - 1] == #char " " {
         start -= 1;
@@ -929,7 +452,7 @@ remove_last :: () {
             }
         }
     }
-    delete(start, value.count);
+    delete_from_input(input_state, start, value.count);
 }
 
 App :: () {
@@ -941,7 +464,7 @@ App :: () {
     evaluation_success := state(false);
     result             := state(float64);
 
-    input_state        := use_input_state();
+    input_state        := scope(use_input_state());
 
     element(Style.{
         direction  = .VERTICAL,
@@ -949,7 +472,17 @@ App :: () {
         width      = fixed(viewport.x),
         height     = fixed(viewport.y),
     }, #code {
-        input_context := Input(input_state, #code {
+        element(Style.{ direction = .VERTICAL }, #code {
+            scope(Input(Style.{
+                background      = color(palette.background),
+                border_width    = all(0),
+                border_radius   = 0,
+                padding         = in_line(bottom(top(scaled(10)), scaled(30)), scaled(5)),
+                y_justification = .CENTER,
+                font_size       = scaled(DIGITS_SIZE),
+                width           = fixed(viewport.x),
+            }, input_state, input_character_filter = is_expression_character));
+
             nodes: [..]Expression_Node;
             evaluation_success.* = parse_expression(to_string(input_state.value.data, input_state.value.count), *nodes) == .OK;
             if evaluation_success.* {
@@ -970,9 +503,9 @@ App :: () {
             }
         });
 
-        Row :: (body: Code) #expand {
-            element(Style.{width = grow(), height = grow()}, body);
-        } @component
+        Row :: (body: Code, location := #caller_location) #expand {
+            element(Style.{width = grow(), height = grow()}, body, location);
+        }
         column_style :: (span := 1.0) -> Style {
             return Style.{width = grow(span), height = grow(), margin = all(scaled(BUTTON_GAP / 2))};
         }
@@ -985,87 +518,87 @@ App :: () {
         }, #code {
             using input_state;
             Row(#code {
-                if Button(column_style(2.0), "C", kind = .FUNCTION) {
-                    delete(0, value.count);
+                if scope(Button(column_style(2.0), "C", kind = .FUNCTION)) {
+                    delete_from_input(input_state, 0, value.count);
                     // There's nothing to evaluate anymore, and the result is only updated when the evaluation succeeds
                     result.* = 0;
                 }
-                if Button(column_style(2.0), "⌫", is_pressed = is_key_held(Key.BACKSPACE), kind = .FUNCTION) {
-                    remove_last();
+                if scope(Button(column_style(2.0), "⌫", is_pressed = is_key_held(Key.BACKSPACE), kind = .FUNCTION)) {
+                    remove_last(input_state);
                 }
             });
             Row(#code {
-                if Button(column_style(), "(", is_pressed = is_key_held(Key.PARENTHESIS_LEFT), kind = .FUNCTION) {
-                    append(value.count, value.count, "(");
+                if scope(Button(column_style(), "(", is_pressed = is_key_held(Key.PARENTHESIS_LEFT), kind = .FUNCTION)) {
+                    insert_into_input(input_state, "(", value.count, value.count);
                 }
-                if Button(column_style(), ")", is_pressed = is_key_held(Key.PARENTHESIS_RIGHT), kind = .FUNCTION) {
-                    append(value.count, value.count, ")");
+                if scope(Button(column_style(), ")", is_pressed = is_key_held(Key.PARENTHESIS_RIGHT), kind = .FUNCTION)) {
+                    insert_into_input(input_state, ")", value.count, value.count);
                 }
-                if Button(column_style(), "+/-", kind = .FUNCTION) {
-                    if reverse_number_sign() {
+                if scope(Button(column_style(), "+/-", kind = .FUNCTION)) {
+                    if reverse_number_sign(input_state) {
                         cursor = value.count;
-                        scroll_to_cursor(input_context);
+                        scheduled_scroll_to_cursor = true;
                     }
                 }
-                if Button(column_style(), "^", is_pressed = is_key_held(Key.CARET), kind = .OPERATOR) {
-                    append(value.count, value.count, " ^ ");
+                if scope(Button(column_style(), "^", is_pressed = is_key_held(Key.CARET), kind = .OPERATOR)) {
+                    insert_into_input(input_state, " ^ ", value.count, value.count);
                 }
             });
             Row(#code {
-                if Button(column_style(), "7", is_pressed = is_key_held(Key.DIGIT_7)) {
-                    append(value.count, value.count, "7");
+                if scope(Button(column_style(), "7", is_pressed = is_key_held(Key.DIGIT_7))) {
+                    insert_into_input(input_state, "7", value.count, value.count);
                 }
-                if Button(column_style(), "8", is_pressed = is_key_held(Key.DIGIT_8)) {
-                    append(value.count, value.count, "8");
+                if scope(Button(column_style(), "8", is_pressed = is_key_held(Key.DIGIT_8))) {
+                    insert_into_input(input_state, "8", value.count, value.count);
                 }
-                if Button(column_style(), "9", is_pressed = is_key_held(Key.DIGIT_9)) {
-                    append(value.count, value.count, "9");
+                if scope(Button(column_style(), "9", is_pressed = is_key_held(Key.DIGIT_9))) {
+                    insert_into_input(input_state, "9", value.count, value.count);
                 }
-                if Button(column_style(), "÷", is_pressed = is_key_held(Key.SLASH), kind = .OPERATOR) {
-                    append(value.count, value.count, " / ");
-                }
-            });
-            Row(#code {
-                if Button(column_style(), "4", is_pressed = is_key_held(Key.DIGIT_4)) {
-                    append(value.count, value.count, "4");
-                }
-                if Button(column_style(), "5", is_pressed = is_key_held(Key.DIGIT_5)) {
-                    append(value.count, value.count, "5");
-                }
-                if Button(column_style(), "6", is_pressed = is_key_held(Key.DIGIT_6)) {
-                    append(value.count, value.count, "6");
-                }
-                if Button(column_style(), "×",   is_pressed = is_key_held(Key.X)
-                                              || is_key_held(Key.ASTERISK), kind = .OPERATOR) {
-                    append(value.count, value.count, " * ");
+                if scope(Button(column_style(), "÷", is_pressed = is_key_held(Key.SLASH), kind = .OPERATOR)) {
+                    insert_into_input(input_state, " / ", value.count, value.count);
                 }
             });
             Row(#code {
-                if Button(column_style(), "1", is_pressed = is_key_held(Key.DIGIT_1)) {
-                    append(value.count, value.count, "1");
+                if scope(Button(column_style(), "4", is_pressed = is_key_held(Key.DIGIT_4))) {
+                    insert_into_input(input_state, "4", value.count, value.count);
                 }
-                if Button(column_style(), "2", is_pressed = is_key_held(Key.DIGIT_2)) {
-                    append(value.count, value.count, "2");
+                if scope(Button(column_style(), "5", is_pressed = is_key_held(Key.DIGIT_5))) {
+                    insert_into_input(input_state, "5", value.count, value.count);
                 }
-                if Button(column_style(), "3", is_pressed = is_key_held(Key.DIGIT_3)) {
-                    append(value.count, value.count, "3");
+                if scope(Button(column_style(), "6", is_pressed = is_key_held(Key.DIGIT_6))) {
+                    insert_into_input(input_state, "6", value.count, value.count);
                 }
-                if Button(column_style(), "+", is_pressed = is_key_held(Key.PLUS), kind = .OPERATOR) {
-                    append(value.count, value.count, " + ");
+                if scope(Button(column_style(), "×",   is_pressed = is_key_held(Key.X)
+                                                    || is_key_held(Key.ASTERISK), kind = .OPERATOR)) {
+                    insert_into_input(input_state, " * ", value.count, value.count);
+                }
+            });
+            Row(#code {
+                if scope(Button(column_style(), "1", is_pressed = is_key_held(Key.DIGIT_1))) {
+                    insert_into_input(input_state, "1", value.count, value.count);
+                }
+                if scope(Button(column_style(), "2", is_pressed = is_key_held(Key.DIGIT_2))) {
+                    insert_into_input(input_state, "2", value.count, value.count);
+                }
+                if scope(Button(column_style(), "3", is_pressed = is_key_held(Key.DIGIT_3))) {
+                    insert_into_input(input_state, "3", value.count, value.count);
+                }
+                if scope(Button(column_style(), "+", is_pressed = is_key_held(Key.PLUS), kind = .OPERATOR)) {
+                    insert_into_input(input_state, " + ", value.count, value.count);
                 }
             });
             Row(#code {
                 Row(#code {
-                    if Button(column_style(), "0", is_pressed = is_key_held(Key.DIGIT_0)) {
-                        append(value.count, value.count, "0");
+                    if scope(Button(column_style(), "0", is_pressed = is_key_held(Key.DIGIT_0))) {
+                        insert_into_input(input_state, "0", value.count, value.count);
                     }
                 });
                 Row(#code {
-                    if Button(column_style(), ".", is_pressed = is_key_held(Key.PERIOD)) {
-                        append(value.count, value.count, ".");
+                    if scope(Button(column_style(), ".", is_pressed = is_key_held(Key.PERIOD))) {
+                        insert_into_input(input_state, ".", value.count, value.count);
                     }
-                    if Button(column_style(), "-", is_pressed = is_key_held(Key.MINUS), kind = .OPERATOR) {
-                        append(value.count, value.count, " - ");
+                    if scope(Button(column_style(), "-", is_pressed = is_key_held(Key.MINUS), kind = .OPERATOR)) {
+                        insert_into_input(input_state, " - ", value.count, value.count);
                     }
                 });
             });
@@ -1073,22 +606,21 @@ App :: () {
 
         if on_key_down(.ENTER) {
             stringified_result := tprint("%", result.*);
-            append(0, input_state.value.count, stringified_result);
-            input_state.cursor = 0;
-            scroll_to_cursor(input_context);
+            insert_into_input(input_state, stringified_result, 0, input_state.value.count, is_expression_character);
+            input_state.cursor                     = 0;
+            input_state.scheduled_scroll_to_cursor = true;
 
             copy_to_clipboard(stringified_result);
         }
     });
-} @component
-
-frame_pool: Flat_Pool;
+}
 
 render :: (data: *void) {
+    push_frame_allocator();
     defer prepare_for_next_frame();
     palette = ifx context.forbear.window.theme == .DARK then DARK_PALETTE else LIGHT_PALETTE;
     context.forbear.base_style.color = palette.text;
-    App();
+    scope(App());
 
     layout();
     draw(palette.background_secondary);
@@ -1096,7 +628,6 @@ render :: (data: *void) {
     reset_temporary_storage();
 
     memory_visualizer_per_frame_update();
-    reset(*frame_pool);
 }
 
 main :: () {
@@ -1114,7 +645,8 @@ main :: () {
     context.inter = #run create_font(read_entire_file(tprint("%Inter.ttf", #filepath)));
 
     forbear: Forbear;
-    init_forbear(*forbear, *window, *backend, Base_Style.{
+    frame_arena: Frame_Arena;
+    init_forbear(*forbear, *frame_arena, *backend, *window, Base_Style.{
         font           = *context.inter,
         color          = palette.text,
         font_size      = 16,
@@ -1124,15 +656,12 @@ main :: () {
 
     init_font(*context.inter);
 
-    frame_allocator: Allocator;
-    frame_allocator.data = *frame_pool;
-    frame_allocator.proc = flat_pool_allocator_proc;
     #if OS == .WINDOWS || OS == .MACOS {
         backend.render = render;
     }
 
     while window.running {
-        push_allocator(frame_allocator);
+        push_frame_allocator();
 
         #if OS == .LINUX {
             while true {
